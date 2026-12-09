@@ -1,53 +1,46 @@
 # The Lost & Found Detective
 
-An AI-powered Lost & Found platform built for the **"Challenge: The Lost & Found Detective"** problem statement. It unifies lost and found reports across campuses, public spaces, and events, using multimodal matching and a 4-agent workflow to identify matches, verify ownership, notify users, and coordinate item recovery.
+An AI-powered Lost & Found platform built for **"Challenge: The Lost & Found Detective"**. It unifies lost and found reports across campuses, public spaces, and events, using multimodal matching, semantic embeddings, and a 4-agent workflow to identify matches, verify ownership, notify users, and coordinate item recovery.
 
-## Multi-Agent Architecture
+## Google Services & Multi-Agent Architecture
 
-1. **Vision & Intake Agent (`src/agents/visionAgent.js`)**
-   - Extracts dominant colors, brands, materials, perceptual byte histograms, and OCR/label cues from uploaded images and descriptions.
-   - Works out-of-the-box offline with local image intelligence and upgrades automatically to **Gemini Multimodal Vision** when `GEMINI_API_KEY` is configured.
-2. **Detective Matching Agent (`src/agents/matchingAgent.js`)**
-   - Autonomously correlates opposite-type (`lost` vs `found`) reports using weighted 4-signal fusion:
-     - **Description & Category Semantics (36%)**
-     - **Image Intelligence Similarity (28%)**
-     - **Spatial Campus Proximity (20%)**
-     - **Temporal Plausibility (16%)**
-3. **Ownership Verification Agent (`src/agents/verificationAgent.js`)**
-   - Generates targeted ownership questions using hidden finder details (never leaked publicly) and category-specific forensics.
-   - Evaluates claimant responses and prevents fraudulent claims.
-4. **Recovery Coordinator Agent (`src/agents/recoveryAgent.js`)**
-   - Dispatches notifications (`in_app`, `email_sim`, `sms_sim`), issues a 6-digit Pickup Handoff Code, assigns the nearest campus security desk, and tracks recovery completion.
+- **Google Gemini Multimodal Vision (`gemini-2.5-flash`)** & **Gemini Embeddings (`gemini-embedding-001`)**: Extracts visual attributes, compares candidate lost/found pairs side-by-side, computes semantic embedding vectors, generates dynamic anti-fraud ownership questions, and evaluates answers with prompt-injection boundaries.
+- **Google Cloud Run**: Production `Dockerfile` (`node:24-slim`, non-root `node` user, port `8080`, graceful `SIGTERM` shutdown, `/api/health` readiness check).
+- **Google Cloud Firestore (Optional Cloud Persistence)**: Automatically syncs items and matches to Firestore via Cloud Run metadata credentials when `ENABLE_FIRESTORE=true` and `FIRESTORE_PROJECT_ID` are set, with SQLite (`node:sqlite`) as zero-config local storage.
+- **Google Maps Desk Directions**: Every campus security handoff desk links directly to Google Maps coordinates.
+
+### 4-Agent Pipeline
+
+1. **Vision & Intake Agent (`src/agents/visionAgent.js`)** — Extracts colors, brands, materials, OCR hints, and Gemini embeddings while isolating finder `privateDetails`.
+2. **Detective Matching Agent (`src/agents/matchingAgent.js`)** — Correlates opposite-type reports using weighted 4-signal fusion (Description/Embeddings 36%, Image AI 28%, Spatial Distance 20%, Timeline 16%) plus Gemini pairwise verification.
+3. **Verification Agent (`src/agents/verificationAgent.js`)** — Generates non-leaking ownership questions and grades answers against hidden finder notes.
+4. **Recovery Coordinator Agent (`src/agents/recoveryAgent.js`)** — Dispatches alerts, issues a private 6-digit Pickup Code with brute-force lockout protection, assigns the nearest campus security desk, and closes recovery.
 
 ## Quick Start
 
-Requires **Node.js >= 22.5** (uses built-in `node:sqlite` and `node:test`, zero external npm dependencies).
+Requires **Node.js >= 22.5** (uses built-in `node:sqlite`, `node:test`, `fetch`, and `node:crypto` — zero external npm dependencies).
 
 ```bash
-# Start the web dashboard & API (auto-seeds realistic campus demo items)
 node server.js
 ```
 
-Open `http://localhost:3456` in your browser.
+Open `http://localhost:3456`.
 
-### Optional: Enable Live Gemini Multimodal AI
-
-Set `GEMINI_API_KEY` in your environment (never commit secrets to Git):
+### Enable Live Gemini AI
 
 ```powershell
 $env:GEMINI_API_KEY="your-api-key"
 node server.js
 ```
 
-### Run Tests
+### Run Tests & Coverage
 
 ```bash
-node --test test/detective.test.js
+npm test
+npm run test:coverage
 ```
 
 ## Deploy to Google Cloud Run
-
-The repository includes a production `Dockerfile` (`node:24-slim`, non-root `node` user, port `8080`, SQLite in `/tmp/detective.db`):
 
 ```bash
 gcloud run deploy lost-and-found-detective \
@@ -57,9 +50,9 @@ gcloud run deploy lost-and-found-detective \
   --set-env-vars "GEMINI_API_KEY=your-gemini-api-key"
 ```
 
-*(Omit `--set-env-vars` if deploying in offline Local Detective AI mode, or configure `GEMINI_API_KEY` in Cloud Run service variables.)*
+*(Optionally add `,ENABLE_FIRESTORE=true,FIRESTORE_PROJECT_ID=your-gcp-project-id` if Firestore API is enabled on your project.)*
 
 ## GitHub Submission Checklist
 
-- Keep repository **public** with **1 branch only** (`main`) and **under 10 MB** (`.gitignore` excludes `data/`, `*.db`, `.env`, and `node_modules/`).
-- Submit the clone URL ending in **`.git`** (e.g. `https://github.com/<username>/lost-and-found-detective.git`).
+- Keep repository **public** with **1 branch only** (`main`) and **under 10 MB**.
+- Submit the clone URL ending in **`.git`** (`https://github.com/<username>/lost-and-found-detective.git`).

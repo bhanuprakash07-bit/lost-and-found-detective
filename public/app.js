@@ -10,34 +10,34 @@ const state = {
   selectedMapZone: null,
   uploadedImageData: '',
   uploadedPalette: [],
+  uploadedSignature: [],
+  unlockedHandoffs: loadSessionJson('lfd_unlocked_handoffs'),
+  editTokens: loadSessionJson('lfd_edit_tokens'),
 };
 
-const CLIENT_COLOR_PALETTE = {
-  black: [22, 24, 29],
-  charcoal: [48, 52, 60],
-  gray: [128, 134, 145],
-  silver: [192, 198, 208],
-  white: [242, 244, 248],
-  navy: [28, 48, 92],
-  blue: [48, 112, 214],
-  teal: [32, 164, 160],
-  green: [46, 152, 92],
-  red: [210, 56, 62],
-  crimson: [176, 36, 56],
-  amber: [236, 156, 34],
-  yellow: [242, 204, 52],
-  orange: [232, 112, 42],
-  brown: [128, 82, 52],
-  tan: [196, 162, 118],
-  purple: [126, 78, 196],
-  pink: [224, 108, 156],
-  gold: [212, 175, 55],
-};
+function loadSessionJson(key) {
+  try {
+    return JSON.parse(sessionStorage.getItem(key) || '{}');
+  } catch {
+    return {};
+  }
+}
+
+function saveSessionEntry(storageKey, stateBucket, id, value) {
+  if (!id || !value) return;
+  stateBucket[id] = value;
+  try {
+    sessionStorage.setItem(storageKey, JSON.stringify(stateBucket));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function closestPaletteColor(r, g, b) {
+  const palette = state.meta?.colorPalette || {};
   let best = 'gray';
   let minD = Infinity;
-  for (const [name, ref] of Object.entries(CLIENT_COLOR_PALETTE)) {
+  for (const [name, ref] of Object.entries(palette)) {
     const d = Math.hypot(r - ref[0], g - ref[1], b - ref[2]);
     if (d < minD) {
       minD = d;
@@ -47,6 +47,42 @@ function closestPaletteColor(r, g, b) {
   return best;
 }
 
+function computeSpatialSignature(pixels, width, height) {
+  const grid = 4;
+  const sig = [];
+  const cellW = Math.max(1, Math.floor(width / grid));
+  const cellH = Math.max(1, Math.floor(height / grid));
+
+  for (let gy = 0; gy < grid; gy += 1) {
+    for (let gx = 0; gx < grid; gx += 1) {
+      let rSum = 0;
+      let gSum = 0;
+      let bSum = 0;
+      let count = 0;
+      const startY = gy * cellH;
+      const endY = Math.min(height, startY + cellH);
+      const startX = gx * cellW;
+      const endX = Math.min(width, startX + cellW);
+      for (let y = startY; y < endY; y += 1) {
+        for (let x = startX; x < endX; x += 1) {
+          const idx = (y * width + x) * 4;
+          rSum += pixels[idx];
+          gSum += pixels[idx + 1];
+          bSum += pixels[idx + 2];
+          count += 1;
+        }
+      }
+      const denom = Math.max(1, count * 255);
+      sig.push(
+        Number((rSum / denom).toFixed(4)),
+        Number((gSum / denom).toFixed(4)),
+        Number((bSum / denom).toFixed(4))
+      );
+    }
+  }
+  return sig;
+}
+
 function processUploadedImageFile(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -54,7 +90,7 @@ function processUploadedImageFile(file) {
     reader.onload = () => {
       const rawUrl = String(reader.result || '');
       if (file.type === 'image/svg+xml' || rawUrl.startsWith('data:image/svg+xml')) {
-        resolve({ dataUrl: rawUrl, palette: [] });
+        reject(new Error('Please upload a PNG, JPEG, or WebP photo.'));
         return;
       }
       const img = new Image();
@@ -69,17 +105,12 @@ function processUploadedImageFile(file) {
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, w, h);
 
-        // Quantize dominant colors from sampled pixels for offline raster image intelligence
-        const sampleW = Math.min(w, 48);
-        const sampleH = Math.min(h, 48);
-        const sCanvas = document.createElement('canvas');
-        sCanvas.width = sampleW;
-        sCanvas.height = sampleH;
-        const sCtx = sCanvas.getContext('2d');
-        sCtx.drawImage(img, 0, 0, sampleW, sampleH);
-        const pixels = sCtx.getImageData(0, 0, sampleW, sampleH).data;
+        // Single-canvas quantized palette + 4x4 spatial RGB signature
+        const pixels = ctx.getImageData(0, 0, w, h).data;
+        const step = Math.max(1, Math.floor((w * h) / 2000));
         const counts = new Map();
-        for (let i = 0; i < pixels.length; i += 4) {
+        for (let px = 0; px < w * h; px += step) {
+          const i = px * 4;
           if (pixels[i + 3] < 128) continue;
           const name = closestPaletteColor(pixels[i], pixels[i + 1], pixels[i + 2]);
           counts.set(name, (counts.get(name) || 0) + 1);
@@ -88,11 +119,12 @@ function processUploadedImageFile(file) {
           .sort((a, b) => b[1] - a[1])
           .slice(0, 3)
           .map(([name]) => name);
+        const signature = computeSpatialSignature(pixels, w, h);
 
         const compressedUrl = file.size > 200 * 1024 ? canvas.toDataURL('image/jpeg', 0.82) : rawUrl;
-        resolve({ dataUrl: compressedUrl, palette });
+        resolve({ dataUrl: compressedUrl, palette, signature });
       };
-      img.onerror = () => resolve({ dataUrl: rawUrl, palette: [] });
+      img.onerror = () => resolve({ dataUrl: rawUrl, palette: [], signature: [] });
       img.src = rawUrl;
     };
     reader.readAsDataURL(file);
@@ -102,11 +134,13 @@ function processUploadedImageFile(file) {
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
+let toastTimer = null;
 function showToast(msg) {
   const el = $('#toast');
   el.textContent = msg;
   el.classList.remove('hidden');
-  setTimeout(() => el.classList.add('hidden'), 3600);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 3600);
 }
 
 function escapeHtml(str) {
@@ -114,7 +148,12 @@ function escapeHtml(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isSafeMapsUrl(url) {
+  return typeof url === 'string' && url.startsWith('https://www.google.com/maps/');
 }
 
 function formatTime(iso) {
@@ -129,10 +168,11 @@ function toDatetimeLocalValue(date = new Date()) {
 }
 
 async function api(path, options = {}) {
-  const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
-  });
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(options.headers || {}),
+  };
+  const res = await fetch(path, { ...options, headers });
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error || 'Request failed');
@@ -140,11 +180,13 @@ async function api(path, options = {}) {
   return data;
 }
 
-function switchTab(tabName) {
+function switchTab(tabName, { focusTab = false } = {}) {
   $$('.tab').forEach((btn) => {
     const isActive = btn.dataset.tab === tabName;
     btn.classList.toggle('active', isActive);
     btn.setAttribute('aria-selected', String(isActive));
+    btn.setAttribute('tabindex', isActive ? '0' : '-1');
+    if (isActive && focusTab) btn.focus();
   });
   $$('.tab-panel').forEach((panel) => {
     const isActive = panel.id === `tab-${tabName}`;
@@ -187,6 +229,7 @@ function renderMatches() {
       const lost = m.lostItem || {};
       const found = m.foundItem || {};
       const pct = Math.round(m.overallScore * 100);
+      const unlocked = state.unlockedHandoffs[m.id];
 
       let actionBtn = '';
       if (m.status === 'PROPOSED' || m.status === 'VERIFICATION_SENT' || m.status === 'REJECTED') {
@@ -194,51 +237,57 @@ function renderMatches() {
           ? ''
           : `<button type="button" class="btn btn-primary" data-verify-id="${escapeHtml(m.id)}">Answer Verification Questions</button>`;
         const dismissBtn = `<button type="button" class="btn btn-ghost btn-xs" data-dismiss-id="${escapeHtml(m.id)}">Not My Item</button>`;
-        actionBtn = `<div style="display:flex;gap:8px;flex-wrap:wrap;">${verifyBtn}${dismissBtn}</div>`;
+        actionBtn = `<div class="flex-row">${verifyBtn}${dismissBtn}</div>`;
       } else if (m.status === 'HANDOFF_SCHEDULED') {
         actionBtn = `<button type="button" class="btn btn-success" data-recover-id="${escapeHtml(m.id)}">Confirm Pickup Code</button>`;
       }
 
       const showCodeToRole = state.role === 'demo' || state.role === 'owner';
-      const handoffInfo = m.handoffCode
+      const mapsLink = isSafeMapsUrl(m.handoffMapsUrl)
+        ? `<a class="maps-link" href="${escapeHtml(m.handoffMapsUrl)}" target="_blank" rel="noopener noreferrer">Directions</a>`
+        : '';
+      const handoffInfo = m.hasHandoffCode || m.handoffLocation
         ? `<div class="handoff-banner">
             <strong>Verified Handoff Ready!</strong>
-            ${showCodeToRole ? `Pickup Code: <code>${escapeHtml(m.handoffCode)}</code> &middot;` : 'Awaiting owner pickup code at'}
+            ${showCodeToRole && unlocked?.handoffCode
+              ? `Pickup Code: <code>${escapeHtml(unlocked.handoffCode)}</code> &middot;`
+              : 'Private 6-digit pickup code issued &middot;'}
             Desk: <strong>${escapeHtml(m.handoffLocation)}</strong>
+            ${mapsLink}
           </div>`
         : '';
 
       const feedbackInfo = m.verificationFeedback
-        ? `<p class="muted" style="margin-top:8px;"><strong>Verification Agent:</strong> ${escapeHtml(m.verificationFeedback)}</p>`
+        ? `<p class="muted mt-sm"><strong>Verification Agent:</strong> ${escapeHtml(m.verificationFeedback)}</p>`
         : '';
 
       return `
         <article class="match-card">
           <div class="match-top">
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <div class="flex-row">
               <span class="score-pill">${pct}% Match Confidence</span>
               <span class="status-pill ${escapeHtml(m.status)}">${escapeHtml(m.status.replace(/_/g, ' '))}</span>
             </div>
-            <small class="muted">${escapeHtml(m.id)} &middot; Updated ${formatTime(m.updatedAt)}</small>
+            <small class="muted">${escapeHtml(m.id)} &middot; Updated ${escapeHtml(formatTime(m.updatedAt))}</small>
           </div>
 
           <div class="match-pair">
             <div class="mini-item">
-              ${lost.imageData ? `<img src="${lost.imageData}" alt="Lost item" />` : ''}
+              ${lost.imageUrl ? `<img src="${escapeHtml(lost.imageUrl)}" alt="Lost item: ${escapeHtml(lost.title)}" />` : ''}
               <div>
                 <span class="mini-type lost">LOST REPORT</span>
-                <h4>${escapeHtml(lost.title)}</h4>
-                <div class="mini-meta">${escapeHtml(lost.locationName)} &middot; ${formatTime(lost.eventTimestamp)}</div>
+                <h3>${escapeHtml(lost.title)}</h3>
+                <div class="mini-meta">${escapeHtml(lost.locationName)} &middot; ${escapeHtml(formatTime(lost.eventTimestamp))}</div>
                 <div class="mini-meta">Owner: ${escapeHtml(lost.reporterName)}</div>
               </div>
             </div>
 
             <div class="mini-item">
-              ${found.imageData ? `<img src="${found.imageData}" alt="Found item" />` : ''}
+              ${found.imageUrl ? `<img src="${escapeHtml(found.imageUrl)}" alt="Found item: ${escapeHtml(found.title)}" />` : ''}
               <div>
                 <span class="mini-type found">FOUND REPORT</span>
-                <h4>${escapeHtml(found.title)}</h4>
-                <div class="mini-meta">${escapeHtml(found.locationName)} &middot; ${formatTime(found.eventTimestamp)}</div>
+                <h3>${escapeHtml(found.title)}</h3>
+                <div class="mini-meta">${escapeHtml(found.locationName)} &middot; ${escapeHtml(formatTime(found.eventTimestamp))}</div>
                 <div class="mini-meta">Finder: ${escapeHtml(found.reporterName)} ${found.hasPrivateDetails ? '&middot; Secret Guard Active' : ''}</div>
               </div>
             </div>
@@ -257,39 +306,21 @@ function renderMatches() {
           ${handoffInfo}
 
           <div class="match-footer">
-            <span class="muted" style="font-size:12px;">${m.verificationQuestions?.length || 0} ownership question(s) prepared</span>
+            <span class="muted text-xs">${m.verificationQuestions?.length || 0} ownership question(s) prepared</span>
             <div>${actionBtn}</div>
           </div>
         </article>
       `;
     })
     .join('');
-
-  $$('[data-verify-id]').forEach((btn) => {
-    btn.addEventListener('click', () => openVerificationModal(btn.dataset.verifyId));
-  });
-  $$('[data-dismiss-id]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      try {
-        await api(`/api/matches/${btn.dataset.dismissId}/dismiss`, { method: 'POST' });
-        await refreshDashboard();
-        showToast('Match dismissed and excluded from future sweeps.');
-      } catch (err) {
-        showToast(err.message);
-      }
-    });
-  });
-  $$('[data-recover-id]').forEach((btn) => {
-    btn.addEventListener('click', () => openRecoveryModal(btn.dataset.recoverId));
-  });
 }
 
 function renderSignalBar(label, score) {
   const pct = Math.round((score || 0) * 100);
   return `
     <div class="signal-item">
-      <div class="signal-head"><span>${label}</span><strong>${pct}%</strong></div>
-      <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+      <div class="signal-head"><span>${escapeHtml(label)}</span><strong>${pct}%</strong></div>
+      <progress class="signal-progress" value="${pct}" max="100" aria-label="${escapeHtml(label)} similarity ${pct}%"></progress>
     </div>
   `;
 }
@@ -324,15 +355,15 @@ function renderItems() {
       const tags = (item.aiAttributes?.visualTags || []).slice(0, 5);
       return `
         <article class="item-card">
-          ${item.imageData ? `<img src="${item.imageData}" alt="${escapeHtml(item.title)}" />` : ''}
+          ${item.imageUrl ? `<img src="${escapeHtml(item.imageUrl)}" alt="${escapeHtml(item.title)}" />` : ''}
           <div class="item-card-body">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <span class="mini-type ${item.type}">${item.type.toUpperCase()} &middot; ${escapeHtml(item.category)}</span>
+            <div class="flex-between">
+              <span class="mini-type ${escapeHtml(item.type)}">${escapeHtml(item.type.toUpperCase())} &middot; ${escapeHtml(item.category)}</span>
               <span class="status-pill ${escapeHtml(item.status)}">${escapeHtml(item.status.replace(/_/g, ' '))}</span>
             </div>
-            <h4 style="margin:2px 0;">${escapeHtml(item.title)}</h4>
-            <p class="muted" style="font-size:12px;">${escapeHtml(item.description)}</p>
-            <div class="mini-meta">${escapeHtml(item.locationName)} &middot; ${formatTime(item.eventTimestamp)}</div>
+            <h3>${escapeHtml(item.title)}</h3>
+            <p class="muted text-xs">${escapeHtml(item.description)}</p>
+            <div class="mini-meta">${escapeHtml(item.locationName)} &middot; ${escapeHtml(formatTime(item.eventTimestamp))}</div>
             <div class="tags-row">
               ${tags.map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join('')}
             </div>
@@ -345,18 +376,6 @@ function renderItems() {
       `;
     })
     .join('');
-
-  $$('[data-withdraw-id]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      try {
-        await api(`/api/items/${btn.dataset.withdrawId}`, { method: 'DELETE' });
-        await refreshDashboard();
-        showToast('Report withdrawn from registry.');
-      } catch (err) {
-        showToast(err.message);
-      }
-    });
-  });
 }
 
 function renderCampusMap() {
@@ -387,7 +406,7 @@ function renderCampusMap() {
       return `
         <g class="map-node" data-zone-id="${escapeHtml(loc.id)}" tabindex="0" role="button" aria-label="${escapeHtml(loc.name)}: ${lostCount} lost, ${foundCount} found">
           <circle class="node-ring" cx="${loc.x}" cy="${loc.y}" r="${isSelected ? 34 : 28}" fill="#1e1629" stroke="${isSelected ? '#f59e0b' : 'rgba(255,255,255,0.28)'}" stroke-width="${isSelected ? 3.5 : 2}" />
-          <text x="${loc.x}" y="${loc.y - 4}" text-anchor="middle" fill="#f5f3f7" font-size="13" font-weight="bold">L:${lostCount}</text>
+          <text x="${loc.x}" y="${loc.y - 4}" text-anchor="middle" fill="#fb7185" font-size="13" font-weight="bold">L:${lostCount}</text>
           <text x="${loc.x}" y="${loc.y + 13}" text-anchor="middle" fill="#10b981" font-size="13" font-weight="bold">F:${foundCount}</text>
           <text x="${loc.x}" y="${loc.y + 48}" text-anchor="middle" fill="#f5f3f7" font-size="14" font-weight="600">${escapeHtml(loc.name)}</text>
         </g>
@@ -396,7 +415,7 @@ function renderCampusMap() {
     .join('');
 
   container.innerHTML = `
-    <svg viewBox="0 0 920 840" role="img" aria-label="Campus Lost and Found Spatial Map">
+    <svg viewBox="0 0 920 840" role="group" aria-label="Interactive Campus Lost and Found Spatial Map">
       <defs>
         <pattern id="grid" width="80" height="80" patternUnits="userSpaceOnUse">
           <path d="M 80 0 L 0 0 0 80" fill="none" stroke="rgba(255,255,255,0.05)" stroke-width="1"/>
@@ -411,37 +430,18 @@ function renderCampusMap() {
   const activeZone = locMap.get(state.selectedMapZone) || locs[0];
   if (activeZone && detailsEl) {
     const zoneItems = items.filter((i) => i.locationId === activeZone.id);
+    const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${activeZone.lat},${activeZone.lng}`;
     detailsEl.innerHTML = `
       <h3>${escapeHtml(activeZone.name)}</h3>
-      <p class="muted" style="margin-bottom:10px;">Zone: ${escapeHtml(activeZone.zone)}<br/>Handoff Desk: <strong>${escapeHtml(activeZone.desk)}</strong></p>
-      <div class="stack-list" style="margin-bottom:12px;">
+      <p class="muted mb-sm">Zone: ${escapeHtml(activeZone.zone)}<br/>Handoff Desk: <strong>${escapeHtml(activeZone.desk)}</strong> <a class="maps-link" href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer">Open in Google Maps</a></p>
+      <div class="stack-list mb-sm">
         ${zoneItems.length
-          ? zoneItems.map((i) => `<div class="mini-item" style="padding:8px 10px;"><div><span class="mini-type ${i.type}">${i.type.toUpperCase()}</span><h4 style="margin:2px 0;">${escapeHtml(i.title)}</h4></div></div>`).join('')
+          ? zoneItems.map((i) => `<div class="mini-item mini-item-compact"><div><span class="mini-type ${escapeHtml(i.type)}">${escapeHtml(i.type.toUpperCase())}</span><h4>${escapeHtml(i.title)}</h4></div></div>`).join('')
           : '<p class="muted">No items reported at this location.</p>'}
       </div>
       <button type="button" id="filterZoneBtn" class="btn btn-secondary btn-xs">View in Registry</button>
     `;
-    $('#filterZoneBtn')?.addEventListener('click', () => {
-      state.catalogLocation = activeZone.id;
-      $('#catalogLocationFilter').value = activeZone.id;
-      renderItems();
-      switchTab('catalog');
-    });
   }
-
-  $$('.map-node').forEach((node) => {
-    const selectZone = () => {
-      state.selectedMapZone = node.dataset.zoneId;
-      renderCampusMap();
-    };
-    node.addEventListener('click', selectZone);
-    node.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        selectZone();
-      }
-    });
-  });
 }
 
 function renderNotifications() {
@@ -459,25 +459,18 @@ function renderNotifications() {
       (n) => `
       <div class="notif-card ${n.isRead ? '' : 'unread'}">
         <div>
-          <div style="display:flex;gap:8px;align-items:center;margin-bottom:4px;">
+          <div class="notif-title-row">
             <span class="tag">${escapeHtml(n.channel)}</span>
             <strong>${escapeHtml(n.title)}</strong>
           </div>
-          <p class="muted" style="margin:0 0 6px;">${escapeHtml(n.message)}</p>
-          <small class="muted">To: ${escapeHtml(n.recipientName)} (${escapeHtml(n.recipientContact)}) &middot; ${formatTime(n.createdAt)}</small>
+          <p class="muted notif-msg">${escapeHtml(n.message)}</p>
+          <small class="muted">To: ${escapeHtml(n.recipientName)} (${escapeHtml(n.recipientContact)}) &middot; ${escapeHtml(formatTime(n.createdAt))}</small>
         </div>
-        ${n.isRead ? '<span class="tag">Read</span>' : `<button class="btn btn-ghost btn-xs" data-read-notif="${escapeHtml(n.id)}">Mark Read</button>`}
+        ${n.isRead ? '<span class="tag">Read</span>' : `<button type="button" class="btn btn-ghost btn-xs" data-read-notif="${escapeHtml(n.id)}">Mark Read</button>`}
       </div>
     `
     )
     .join('');
-
-  $$('[data-read-notif]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await api(`/api/notifications/${btn.dataset.readNotif}/read`, { method: 'POST' });
-      await refreshDashboard();
-    });
-  });
 }
 
 function renderTraces() {
@@ -488,13 +481,13 @@ function renderTraces() {
       (t) => `
       <div class="trace-card">
         <div>
-          <div style="display:flex;gap:8px;align-items:center;margin-bottom:4px;">
-            <span class="score-pill" style="font-size:11px;padding:2px 8px;">${escapeHtml(t.agentName)}</span>
+          <div class="notif-title-row">
+            <span class="score-pill score-pill-sm">${escapeHtml(t.agentName)}</span>
             <span class="tag">${escapeHtml(t.stage)}</span>
           </div>
-          <p style="margin:4px 0 0;font-size:13px;">${escapeHtml(t.summary)}</p>
+          <p class="trace-summary">${escapeHtml(t.summary)}</p>
         </div>
-        <small class="muted">${formatTime(t.createdAt)}</small>
+        <small class="muted">${escapeHtml(formatTime(t.createdAt))}</small>
       </div>
     `
     )
@@ -519,6 +512,23 @@ function closeModal() {
   }
 }
 
+function trapModalFocus(e) {
+  if (e.key !== 'Tab' || $('#modalBackdrop').classList.contains('hidden')) return;
+  const focusables = Array.from(
+    $('#modalBackdrop').querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])')
+  );
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
 function openVerificationModal(matchId) {
   const match = state.dashboard.matches.find((m) => m.id === matchId);
   if (!match) return;
@@ -527,10 +537,10 @@ function openVerificationModal(matchId) {
   openModal(
     `Verify Ownership — ${match.lostItem?.title || 'Item'}`,
     `
-      <p class="muted" style="margin-bottom:14px;">
+      <p class="muted mb-md">
         Answer the Verification Agent's questions below. Your responses are graded against the finder's hidden notes.
       </p>
-      <form id="verifyForm" style="display:flex;flex-direction:column;gap:12px;">
+      <form id="verifyForm" class="stack-form">
         ${qs
           .map(
             (q, idx) => `
@@ -541,7 +551,7 @@ function openVerificationModal(matchId) {
         `
           )
           .join('')}
-        <button type="submit" class="btn btn-primary">Submit Ownership Proof</button>
+        <button type="submit" id="verifySubmitBtn" class="btn btn-primary">Submit Ownership Proof</button>
       </form>
     `
   );
@@ -549,19 +559,28 @@ function openVerificationModal(matchId) {
   $('#verifyForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const answers = $$('.verify-answer-input').map((inp) => inp.value);
+    const submitBtn = $('#verifySubmitBtn');
     try {
-      const res = await api(`/api/matches/${matchId}/verify`, {
+      submitBtn.disabled = true;
+      const res = await api(`/api/matches/${encodeURIComponent(matchId)}/verify`, {
         method: 'POST',
         body: JSON.stringify({ answers }),
       });
+      if (res.match?.handoffCode) {
+        saveSessionEntry('lfd_unlocked_handoffs', state.unlockedHandoffs, matchId, {
+          handoffCode: res.match.handoffCode,
+          claimToken: res.match.claimToken || '',
+        });
+      }
       closeModal();
       await refreshDashboard();
       if (res.match.status === 'HANDOFF_SCHEDULED') {
-        showToast(`Verified! Handoff Code: ${res.match.handoffCode}`);
+        showToast(`Verified! Private Pickup Code: ${res.match.handoffCode}`);
       } else {
         showToast('Verification declined — check feedback on the match card.');
       }
     } catch (err) {
+      submitBtn.disabled = false;
       showToast(err.message);
     }
   });
@@ -572,29 +591,34 @@ function openRecoveryModal(matchId) {
   if (!match) return;
 
   const isDeskMode = state.role === 'desk';
+  const unlocked = state.unlockedHandoffs[matchId];
+  const prefillCode = !isDeskMode && unlocked?.handoffCode ? unlocked.handoffCode : '';
+
   openModal(
     'Confirm Item Recovery Handoff',
     `
-      <p class="muted" style="margin-bottom:12px;">
+      <p class="muted mb-sm">
         Enter the 6-digit handoff code at <strong>${escapeHtml(match.handoffLocation)}</strong> to mark this item recovered.
       </p>
-      ${isDeskMode
-        ? '<p class="muted" style="font-size:13px;margin-bottom:12px;">Ask the claimant to provide their 6-digit pickup code.</p>'
-        : `<p style="font-size:13px;margin-bottom:12px;">Owner Pickup Code: <code>${escapeHtml(match.handoffCode)}</code></p>`}
-      <form id="recoverForm" style="display:flex;flex-direction:column;gap:12px;">
+      ${isDeskMode || !unlocked?.handoffCode
+        ? '<p class="muted text-sm mb-sm">Enter the 6-digit pickup code provided to the verified owner.</p>'
+        : `<p class="text-sm mb-sm">Your Verified Pickup Code: <code>${escapeHtml(unlocked.handoffCode)}</code></p>`}
+      <form id="recoverForm" class="stack-form">
         <label>
           6-Digit Handoff Code
-          <input type="text" id="handoffCodeInput" value="${isDeskMode ? '' : escapeHtml(match.handoffCode)}" placeholder="Enter 6-digit code" required />
+          <input type="text" id="handoffCodeInput" value="${escapeHtml(prefillCode)}" placeholder="Enter 6-digit code" required />
         </label>
-        <button type="submit" class="btn btn-success">Complete Recovery &amp; Close Case</button>
+        <button type="submit" id="recoverSubmitBtn" class="btn btn-success">Complete Recovery &amp; Close Case</button>
       </form>
     `
   );
 
   $('#recoverForm').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const submitBtn = $('#recoverSubmitBtn');
     try {
-      await api(`/api/matches/${matchId}/recover`, {
+      submitBtn.disabled = true;
+      await api(`/api/matches/${encodeURIComponent(matchId)}/recover`, {
         method: 'POST',
         body: JSON.stringify({ handoffCode: $('#handoffCodeInput').value }),
       });
@@ -602,6 +626,7 @@ function openRecoveryModal(matchId) {
       await refreshDashboard();
       showToast('Item marked RECOVERED! Case closed.');
     } catch (err) {
+      submitBtn.disabled = false;
       showToast(err.message);
     }
   });
@@ -633,9 +658,10 @@ function populateFormOptions() {
   $('#reportTime').value = toDatetimeLocalValue();
 }
 
-function setImagePreview(dataUrl, palette = []) {
+function setImagePreview(dataUrl, palette = [], signature = []) {
   state.uploadedImageData = dataUrl || '';
   state.uploadedPalette = Array.isArray(palette) ? palette : [];
+  state.uploadedSignature = Array.isArray(signature) ? signature : [];
   if (state.uploadedImageData) {
     $('#imagePreview').src = state.uploadedImageData;
     $('#imagePreviewWrap').classList.remove('hidden');
@@ -678,13 +704,114 @@ async function refreshDashboard() {
   renderDashboard();
 }
 
+function bindDelegatedListeners() {
+  $('#matchesList').addEventListener('click', async (e) => {
+    const verifyBtn = e.target.closest('[data-verify-id]');
+    if (verifyBtn) {
+      openVerificationModal(verifyBtn.dataset.verifyId);
+      return;
+    }
+    const recoverBtn = e.target.closest('[data-recover-id]');
+    if (recoverBtn) {
+      openRecoveryModal(recoverBtn.dataset.recoverId);
+      return;
+    }
+    const dismissBtn = e.target.closest('[data-dismiss-id]');
+    if (dismissBtn) {
+      try {
+        dismissBtn.disabled = true;
+        await api(`/api/matches/${encodeURIComponent(dismissBtn.dataset.dismissId)}/dismiss`, { method: 'POST' });
+        await refreshDashboard();
+        showToast('Match dismissed and excluded from future sweeps.');
+      } catch (err) {
+        dismissBtn.disabled = false;
+        showToast(err.message);
+      }
+    }
+  });
+
+  $('#itemsGrid').addEventListener('click', async (e) => {
+    const withdrawBtn = e.target.closest('[data-withdraw-id]');
+    if (!withdrawBtn) return;
+    const itemId = withdrawBtn.dataset.withdrawId;
+    try {
+      withdrawBtn.disabled = true;
+      const token = state.editTokens[itemId] || '';
+      await api(`/api/items/${encodeURIComponent(itemId)}`, {
+        method: 'DELETE',
+        headers: token ? { 'X-Edit-Token': token } : {},
+      });
+      await refreshDashboard();
+      showToast('Report withdrawn from registry.');
+    } catch (err) {
+      withdrawBtn.disabled = false;
+      showToast(err.message);
+    }
+  });
+
+  $('#notificationsList').addEventListener('click', async (e) => {
+    const readBtn = e.target.closest('[data-read-notif]');
+    if (!readBtn) return;
+    try {
+      readBtn.disabled = true;
+      await api(`/api/notifications/${encodeURIComponent(readBtn.dataset.readNotif)}/read`, { method: 'POST' });
+      await refreshDashboard();
+    } catch (err) {
+      readBtn.disabled = false;
+      showToast(err.message);
+    }
+  });
+
+  $('#campusMapContainer').addEventListener('click', (e) => {
+    const node = e.target.closest('.map-node');
+    if (node) {
+      state.selectedMapZone = node.dataset.zoneId;
+      renderCampusMap();
+    }
+  });
+
+  $('#campusMapContainer').addEventListener('keydown', (e) => {
+    const node = e.target.closest('.map-node');
+    if (node && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      state.selectedMapZone = node.dataset.zoneId;
+      renderCampusMap();
+    }
+  });
+
+  $('#mapZoneDetails').addEventListener('click', (e) => {
+    if (e.target.closest('#filterZoneBtn')) {
+      const activeId = state.selectedMapZone || state.meta?.locations?.[0]?.id;
+      if (activeId) {
+        state.catalogLocation = activeId;
+        $('#catalogLocationFilter').value = activeId;
+        renderItems();
+        switchTab('catalog', { focusTab: true });
+      }
+    }
+  });
+}
+
 async function init() {
   state.meta = await api('/api/meta');
   populateFormOptions();
+  bindDelegatedListeners();
   await refreshDashboard();
 
-  $$('.tab').forEach((btn) => {
+  const tabButtons = $$('.tab');
+  tabButtons.forEach((btn, idx) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    btn.addEventListener('keydown', (e) => {
+      let targetIdx = null;
+      if (e.key === 'ArrowRight') targetIdx = (idx + 1) % tabButtons.length;
+      else if (e.key === 'ArrowLeft') targetIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+      else if (e.key === 'Home') targetIdx = 0;
+      else if (e.key === 'End') targetIdx = tabButtons.length - 1;
+      if (targetIdx !== null) {
+        e.preventDefault();
+        switchTab(tabButtons[targetIdx].dataset.tab, { focusTab: true });
+      }
+    });
   });
 
   $$('[data-filter]').forEach((btn) => {
@@ -733,9 +860,17 @@ async function init() {
   });
 
   $('#markAllReadBtn')?.addEventListener('click', async () => {
-    await api('/api/notifications/read-all', { method: 'POST' });
-    await refreshDashboard();
-    showToast('All notifications marked read.');
+    const btn = $('#markAllReadBtn');
+    try {
+      btn.disabled = true;
+      await api('/api/notifications/read-all', { method: 'POST' });
+      await refreshDashboard();
+      showToast('All notifications marked read.');
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   $('#reportType').addEventListener('change', (e) => {
@@ -751,8 +886,8 @@ async function init() {
       return;
     }
     try {
-      const { dataUrl, palette } = await processUploadedImageFile(file);
-      setImagePreview(dataUrl, palette);
+      const { dataUrl, palette, signature } = await processUploadedImageFile(file);
+      setImagePreview(dataUrl, palette, signature);
     } catch (err) {
       showToast(err.message);
     }
@@ -766,6 +901,7 @@ async function init() {
 
   $('#reportForm').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const submitBtn = $('#submitReportBtn');
     const rawTime = $('#reportTime').value;
     const payload = {
       type: $('#reportType').value,
@@ -779,13 +915,18 @@ async function init() {
       reporterContact: $('#reportContact').value,
       imageData: state.uploadedImageData,
       imagePalette: state.uploadedPalette,
+      imageSignature: state.uploadedSignature,
     };
 
     try {
+      submitBtn.disabled = true;
       const res = await api('/api/items', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
+      if (res.editToken && res.item?.id) {
+        saveSessionEntry('lfd_edit_tokens', state.editTokens, res.item.id, res.editToken);
+      }
       $('#reportForm').reset();
       $('#reportTime').value = toDatetimeLocalValue();
       $('#privateDetailsGroup').classList.add('hidden');
@@ -793,9 +934,10 @@ async function init() {
       await refreshDashboard();
       const box = $('#submitResultBox');
       box.classList.remove('hidden');
+      const safeTags = (res.item.aiAttributes?.visualTags || []).map(escapeHtml).join(', ');
       box.innerHTML = `
         <strong>Agent Pipeline Complete!</strong><br/>
-        Extracted tags: ${(res.item.aiAttributes.visualTags || []).join(', ')}<br/>
+        Extracted tags: ${safeTags}<br/>
         Discovered matches: <strong>${res.matches.length}</strong>
       `;
       showToast(
@@ -808,19 +950,45 @@ async function init() {
       }
     } catch (err) {
       showToast(err.message);
+    } finally {
+      submitBtn.disabled = false;
     }
   });
 
   $('#sweepBtn').addEventListener('click', async () => {
-    const res = await api('/api/sweep', { method: 'POST' });
-    await refreshDashboard();
-    showToast(`Detective sweep complete: ${res.totalMatches} active match(es).`);
+    const btn = $('#sweepBtn');
+    try {
+      btn.disabled = true;
+      const res = await api('/api/sweep', { method: 'POST' });
+      await refreshDashboard();
+      showToast(`Detective sweep complete: ${res.totalMatches} active match(es).`);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   $('#resetDemoBtn').addEventListener('click', async () => {
-    await api('/api/demo/reset', { method: 'POST' });
-    await refreshDashboard();
-    showToast('Demo dataset reset and re-indexed.');
+    const btn = $('#resetDemoBtn');
+    try {
+      btn.disabled = true;
+      await api('/api/demo/reset', { method: 'POST' });
+      state.unlockedHandoffs = {};
+      state.editTokens = {};
+      try {
+        sessionStorage.removeItem('lfd_unlocked_handoffs');
+        sessionStorage.removeItem('lfd_edit_tokens');
+      } catch {
+        // Ignore storage errors
+      }
+      await refreshDashboard();
+      showToast('Demo dataset reset and re-indexed.');
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   $('#closeModalBtn').addEventListener('click', closeModal);
@@ -828,6 +996,7 @@ async function init() {
     if (e.target.id === 'modalBackdrop') closeModal();
   });
   document.addEventListener('keydown', (e) => {
+    trapModalFocus(e);
     if (e.key === 'Escape' && !$('#modalBackdrop').classList.contains('hidden')) {
       closeModal();
     }

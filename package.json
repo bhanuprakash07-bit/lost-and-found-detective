@@ -1,11 +1,12 @@
 {
   "name": "lost-and-found-detective",
-  "version": "1.0.0",
-  "description": "AI-powered Lost & Found Detective platform using multimodal matching, autonomous ownership verification, and multi-agent collaboration.",
+  "version": "1.1.0",
+  "description": "AI-powered Lost & Found Detective platform using Gemini multimodal vision, semantic embeddings, autonomous ownership verification, and multi-agent collaboration.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "test": "node --test test/detective.test.js",
+    "test:coverage": "node --test --experimental-test-coverage test/detective.test.js",
     "seed": "node -e \"require('./src/seed').seedDatabase({ reset: true }); console.log('Seeded database.');\""
   },
   "engines": {

@@ -33,6 +33,37 @@ const KNOWN_MATERIALS = [
   'denim', 'silicone', 'glass', 'paper', 'hardcover', 'stainless', 'fabric',
 ];
 
+const SYNONYM_CANONICAL = {
+  earphones: 'headphones',
+  earbuds: 'headphones',
+  headset: 'headphones',
+  airpods: 'headphones',
+  macbook: 'laptop',
+  notebook: 'laptop',
+  ultrabook: 'laptop',
+  rucksack: 'backpack',
+  knapsack: 'backpack',
+  satchel: 'bag',
+  handbag: 'bag',
+  purse: 'wallet',
+  billfold: 'wallet',
+  bifold: 'wallet',
+  cardholder: 'wallet',
+  spectacles: 'glasses',
+  eyeglasses: 'glasses',
+  shades: 'sunglasses',
+  cellphone: 'phone',
+  smartphone: 'phone',
+  iphone: 'phone',
+  textbook: 'book',
+  hardback: 'hardcover',
+  badge: 'id',
+  identification: 'id',
+  lanyard: 'strap',
+  flask: 'bottle',
+  tumbler: 'bottle',
+};
+
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'near', 'around',
   'lost', 'found', 'item', 'left', 'dropped', 'inside', 'outside', 'looks',
@@ -71,6 +102,16 @@ function tokenize(text) {
     .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
 }
 
+function expandWithSynonyms(tokens) {
+  const out = new Set(tokens);
+  for (const t of tokens) {
+    if (SYNONYM_CANONICAL[t]) {
+      out.add(SYNONYM_CANONICAL[t]);
+    }
+  }
+  return [...out];
+}
+
 function decodeSvgFromDataUrl(imageData) {
   if (!imageData) return '';
   if (imageData.startsWith('<svg')) return imageData;
@@ -84,6 +125,17 @@ function decodeSvgFromDataUrl(imageData) {
     return decodeURIComponent(imageData.slice('data:image/svg+xml,'.length));
   }
   return '';
+}
+
+function computeByteHistogram(buf) {
+  const bins = new Array(16).fill(0);
+  if (!buf || buf.length === 0) return bins;
+  const sampleLimit = Math.min(buf.length, 16384);
+  for (let i = 0; i < sampleLimit; i += 1) {
+    bins[buf[i] >> 4] += 1;
+  }
+  const norm = Math.hypot(...bins) || 1;
+  return bins.map((v) => Number((v / norm).toFixed(4)));
 }
 
 function extractVisualFeatures(imageData) {
@@ -100,7 +152,6 @@ function extractVisualFeatures(imageData) {
     const rgbList = hexMatches
       .map(hexToRgb)
       .filter(Boolean)
-      // ignore near-pure background dark tones if there are brighter foreground fills
       .filter(([r, g, b]) => !(r < 20 && g < 20 && b < 26));
 
     const colorCounts = new Map();
@@ -114,7 +165,6 @@ function extractVisualFeatures(imageData) {
       .map(([name]) => name)
       .slice(0, 4);
 
-    // Extract text nodes inside SVG for OCR-like cue detection
     const svgLabels = (svgText.match(/>([^<]{2,40})</g) || [])
       .map((s) => s.slice(1, -1).trim())
       .filter((s) => s.length >= 2 && !s.startsWith('{'));
@@ -130,8 +180,7 @@ function extractVisualFeatures(imageData) {
     };
   }
 
-  // Binary image (PNG/JPEG/WebP base64)
-  const b64Match = imageData.match(/^data:image\/[^;]+;base64,(.+)$/);
+  const b64Match = imageData.match(/^data:image\/[^;]+;base64,(.+)$/s);
   const buf = b64Match
     ? Buffer.from(b64Match[1], 'base64')
     : Buffer.from(imageData.slice(0, 4096), 'utf8');
@@ -155,21 +204,15 @@ function extractVisualFeatures(imageData) {
   };
 }
 
-function computeByteHistogram(buf) {
-  const bins = new Array(16).fill(0);
-  if (!buf || buf.length === 0) return bins;
-  const sampleLimit = Math.min(buf.length, 16384);
-  for (let i = 0; i < sampleLimit; i += 1) {
-    bins[buf[i] >> 4] += 1;
-  }
-  const norm = Math.hypot(...bins) || 1;
-  return bins.map((v) => Number((v / norm).toFixed(4)));
-}
-
-function analyzeItemLocally({ title, category, description, imageData, imagePalette }) {
-  // Use ONLY public report text so finder privateDetails never leak into public visualTags
+/**
+ * Extracts public visual/semantic attributes from an item report without touching privateDetails.
+ * @param {object} item
+ * @returns {object}
+ */
+function analyzeItemLocally({ title, category, description, imageData, imagePalette, imageSignature }) {
   const publicText = `${title || ''} ${category || ''} ${description || ''}`;
-  const tokens = tokenize(publicText);
+  const rawTokens = tokenize(publicText);
+  const tokens = expandWithSynonyms(rawTokens);
 
   const detectedColors = [];
   for (const colorName of Object.keys(COLOR_PALETTE)) {
@@ -177,7 +220,6 @@ function analyzeItemLocally({ title, category, description, imageData, imagePale
       detectedColors.push(colorName);
     }
   }
-  // Map common color aliases
   if (tokens.includes('space') && tokens.includes('gray') && !detectedColors.includes('gray')) {
     detectedColors.push('gray');
   }
@@ -205,9 +247,8 @@ function analyzeItemLocally({ title, category, description, imageData, imagePale
   }
 
   const colorRgb = detectedColors.map((c) => COLOR_PALETTE[c] || [128, 134, 145]);
-
-  const brands = KNOWN_BRANDS.filter((b) => tokens.includes(b));
-  const materials = KNOWN_MATERIALS.filter((m) => tokens.includes(m));
+  const brands = KNOWN_BRANDS.filter((b) => rawTokens.includes(b));
+  const materials = KNOWN_MATERIALS.filter((m) => rawTokens.includes(m));
   const ocrTokens = tokenize((visual.svgLabels || []).join(' '));
 
   const visualTags = Array.from(
@@ -220,26 +261,34 @@ function analyzeItemLocally({ title, category, description, imageData, imagePale
     ])
   );
 
+  const sanitizedSignature = Array.isArray(imageSignature)
+    ? imageSignature.slice(0, 48).map((n) => Number(Number(n).toFixed(4)))
+    : [];
+
   return {
     objectType: category || 'Other',
     dominantColors: detectedColors.slice(0, 4),
     colorRgb: colorRgb.slice(0, 4),
     brands,
     materials,
-    keywords: Array.from(new Set([...tokens, ...ocrTokens])).slice(0, 24),
+    keywords: Array.from(new Set([...tokens, ...ocrTokens])).slice(0, 28),
+    titleTokens: expandWithSynonyms(tokenize(title)),
     ocrHints: visual.svgLabels || [],
     visualTags,
     hasImage: visual.hasImage,
     imageMimeType: visual.mimeType,
     imageDimensions: visual.dimensions,
     byteHistogram: visual.byteHist,
+    imageSignature: sanitizedSignature,
     analysisSource: 'local-image-intelligence',
   };
 }
 
 module.exports = {
   COLOR_PALETTE,
+  SYNONYM_CANONICAL,
   tokenize,
+  expandWithSynonyms,
   extractVisualFeatures,
   analyzeItemLocally,
 };

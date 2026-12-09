@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <noscript><p class="skip-link">JavaScript is required to run The Lost &amp; Found Detective dashboard.</p></noscript>
   <a href="#main-content" class="skip-link">Skip to main content</a>
   <div class="app-shell">
     <header class="topbar">
@@ -86,13 +87,13 @@
       </div>
     </section>
 
-    <nav class="tabs" role="tablist" aria-label="Lost and Found Detective views">
-      <button id="tab-btn-matches" class="tab active" type="button" role="tab" aria-selected="true" aria-controls="tab-matches" data-tab="matches">Smart Matches &amp; Verification <span class="badge" id="badgeMatches">0</span></button>
-      <button id="tab-btn-report" class="tab" type="button" role="tab" aria-selected="false" aria-controls="tab-report" data-tab="report">+ Report Lost / Found</button>
-      <button id="tab-btn-catalog" class="tab" type="button" role="tab" aria-selected="false" aria-controls="tab-catalog" data-tab="catalog">All Items Feed</button>
-      <button id="tab-btn-map" class="tab" type="button" role="tab" aria-selected="false" aria-controls="tab-map" data-tab="map">Campus Map</button>
-      <button id="tab-btn-notifications" class="tab" type="button" role="tab" aria-selected="false" aria-controls="tab-notifications" data-tab="notifications">Notifications <span class="badge" id="badgeNotifs">0</span></button>
-      <button id="tab-btn-traces" class="tab" type="button" role="tab" aria-selected="false" aria-controls="tab-traces" data-tab="traces">Agent Trace Log</button>
+    <nav class="tabs" role="tablist" aria-orientation="horizontal" aria-label="Lost and Found Detective views">
+      <button id="tab-btn-matches" class="tab active" type="button" role="tab" tabindex="0" aria-selected="true" aria-controls="tab-matches" data-tab="matches">Smart Matches &amp; Verification <span class="badge" id="badgeMatches">0</span></button>
+      <button id="tab-btn-report" class="tab" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="tab-report" data-tab="report">+ Report Lost / Found</button>
+      <button id="tab-btn-catalog" class="tab" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="tab-catalog" data-tab="catalog">All Items Feed</button>
+      <button id="tab-btn-map" class="tab" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="tab-map" data-tab="map">Campus Map</button>
+      <button id="tab-btn-notifications" class="tab" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="tab-notifications" data-tab="notifications">Notifications <span class="badge" id="badgeNotifs">0</span></button>
+      <button id="tab-btn-traces" class="tab" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="tab-traces" data-tab="traces">Agent Trace Log</button>
     </nav>
 
     <main id="main-content" tabindex="-1">
@@ -168,8 +169,8 @@
             <div class="image-upload-box">
               <div class="upload-controls">
                 <label class="file-label">
-                  <span>Upload Item Photo (PNG/JPG/SVG)</span>
-                  <input type="file" id="reportImageInput" accept="image/*" />
+                  <span>Upload Item Photo (PNG/JPG/WebP)</span>
+                  <input type="file" id="reportImageInput" accept="image/png,image/jpeg,image/webp" />
                 </label>
                 <div class="sample-pills">
                   <span>Quick Demo Scenarios:</span>
@@ -178,12 +179,12 @@
                 </div>
               </div>
               <div id="imagePreviewWrap" class="image-preview hidden">
-                <img id="imagePreview" alt="Preview" />
+                <img id="imagePreview" alt="Uploaded item preview" />
                 <button type="button" id="clearImageBtn" class="btn btn-ghost btn-xs">Remove</button>
               </div>
             </div>
 
-            <button type="submit" class="btn btn-primary btn-lg">Submit &amp; Run Multi-Agent Detective</button>
+            <button id="submitReportBtn" type="submit" class="btn btn-primary btn-lg">Submit &amp; Run Multi-Agent Detective</button>
           </form>
 
           <aside class="card info-card">
@@ -194,7 +195,7 @@
               <li><strong>4-Signal Scoring:</strong> Text (36%), Image Intelligence (28%), Spatial Distance (20%), and Temporal Plausibility (16%).</li>
               <li><strong>Safe Handoff:</strong> Only verified owners receive the 6-digit Pickup Code and assigned campus security desk.</li>
             </ul>
-            <div id="submitResultBox" class="result-box hidden"></div>
+            <div id="submitResultBox" class="result-box hidden" aria-live="polite"></div>
           </aside>
         </div>
       </section>

@@ -1,4 +1,4 @@
-const { initDb, queries } = require('./db');
+const { getDb, queries } = require('./db');
 const { processNewItemReport } = require('./agents/orchestrator');
 
 function makeSvgDataUrl({ bg = '#151924', accent = '#3b82f6', secondary = '#e5e7eb', label = 'ITEM', shape = 'rect' }) {
@@ -53,13 +53,13 @@ const SAMPLE_IMAGES = {
 };
 
 async function seedDatabase({ reset = false } = {}) {
-  initDb();
-  const existing = require('./db').queries.listItems();
+  getDb();
+  const existing = queries.listItems();
   if (!reset && existing.length > 0) {
     return { seeded: false, count: existing.length };
   }
   if (reset) {
-    require('./db').queries.clearAll();
+    queries.clearAll();
   }
 
   const now = Date.now();

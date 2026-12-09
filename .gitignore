@@ -1,0 +1,18 @@
+# Dependencies & environment
+node_modules/
+.env
+.env.*
+!.env.example
+
+# Local runtime databases & logs (keep repo < 10 MB)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+logs/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
